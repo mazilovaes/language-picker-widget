@@ -22,9 +22,9 @@ const check = (key,label) => '<div class="check-row"><label class="checkbox chec
 const number = (key,label,min,max) => '<span class="input numeric-field"><span class="input__body"><label class="input__field"><input class="input__control" aria-label="'+label+'" data-field="'+key+'" type="number" inputmode="numeric" min="'+min+'" max="'+max+'" value="'+settings[key]+'"></label></span></span>';
 const paletteNames = [["--gv-text-text-color","text"],["--gv-text-contrast-text-color","contrast"],["--gv-text-primary-text-color","primary"],["--gv-text-secondary-text-color","secondary"],["--gv-text-label-text-color","label"],["--gv-text-label-contrast-text-color","label_contrast"],["--gv-text-link-text-color","link"],["--gv-text-danger-text-color","danger"],["--gv-text-success-text-color","success"],["--gv-text-warning-text-color","warning"],["--gv-text-info-text-color","info"],["--gv-background-contrast-pale-color","pale"],["--gv-background-contrast-pale-hover-color","pale_hover"],["--gv-background-contrast-pale-active-color","pale_active"],["--gv-extra-brand-color","brand"]];
 const color = (key,label) => '<button class="token-picker" style="--sample:'+settings[key]+'" data-color="'+key+'" aria-label="'+label+'" title="'+label+'"></button>';
-const fontPresets={"Основной текст":[15,false],"Усиленный текст":[15,true],"Дополнительный текст":[13,false],"Акцентный текст":[16,false],"Крупный текст":[18,false],"Усиленно-крупный текст":[20,true]};
+const fontPresets={"Основной текст":15,"Усиленный текст":15,"Дополнительный текст":12,"Акцентный текст":16,"Крупный текст":18,"Усиленно-крупный текст":20};
 const fontMenuSizes={"Основной текст":14,"Усиленный текст":15,"Дополнительный текст":12,"Акцентный текст":16,"Крупный текст":18,"Усиленно-крупный текст":20};
-const fontFamilies=["Arial","Courier New","Garamond","Georgia","Tahoma","Times New Roman","Verdana","Inter","Oswald","PT Serif","Open Sans","PT Sans"];
+const fontFamilies=["Garamond","Tahoma","Verdana","PT Sans","Roboto","Oswald","PT Serif","Open Sans","Montserrat","Inter","Arial","Courier New","Georgia","Times New Roman"];
 const escapeText=value=>String(value).replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
 const familyInput=()=>'<span class="input font-family-field"><label class="input__field"><input class="input__control" data-field="font" role="combobox" aria-label="Гарнитура" aria-expanded="false" aria-controls="property-popup" aria-autocomplete="list" value="'+escapeText(settings.font)+'"><span class="family-chevron" aria-hidden="true"></span></label></span>';
 const typeTools=()=>'<div class="type-tools">'+Object.entries({bold:["Полужирный","E6C3"],italic:["Курсив","E6C6"],underline:["Подчёркивание","E6CE"],strike:["Зачёркивание","E6CB"]}).map(([key,[label,code]])=>'<button aria-label="'+label+'" data-action="toggle:'+key+'" aria-pressed="'+settings[key]+'"><span aria-hidden="true">&#x'+code+';</span></button>').join("")+'</div>';
@@ -46,6 +46,18 @@ function mountEditors(panel){
   (editorInstances.get(panel)||[]).forEach(editor=>editor.destroy());
   const liveEditors=[];editorInstances.set(panel,liveEditors);
   panel.querySelectorAll("[data-editor]").forEach(host=>{
+    if(host.dataset.editor==="padding"||host.dataset.editor==="margin"){
+      const kind=host.dataset.editor,inner=kind==="padding",x=inner?"px":"mx",y=inner?"py":"my";
+      liveEditors.push(PGEditors.padding(host,{
+        label:inner?"Внутренние":"Внешние",max:inner?64:48,
+        value:settings[kind+"Sides"]||{left:settings[x],right:settings[x],top:settings[y],bottom:settings[y],split:false},
+        onChange(next){
+          settings[kind+"Sides"]=next;settings[kind+"Css"]=PGEditors.css.padding(next);
+          settings[x]=next.left;settings[y]=next.top;syncOtherPanel(panel);paint();
+        }
+      }));
+      return;
+    }
     if(host.dataset.editor==="size"){
       liveEditors.push(PGEditors.size(host,{
         axes:["h"],min:24,
@@ -56,7 +68,7 @@ function mountEditors(panel){
       return;
     }
     const kind=host.dataset.editor,key=kind==="background"?{rest:"background",hover:"hoverBg",press:"pressBg"}[phase]:kind;
-    const value=editorValues[key]||({...PGEditors.defaults[kind],...(kind==="radius"?{tl:settings.radius,tr:settings.radius,bl:settings.radius,br:settings.radius}:{}),...(kind==="border"?{color:settings.border?"#a39c97":null}:{}),...(kind==="shadow"?{color:"#000000",opacity:settings.shadow?6:0}:{}),...(kind==="background"?parseBackground(settings[key]):{})});
+    const value=editorValues[key]||({...PGEditors.defaults[kind],...(kind==="radius"?{tl:settings.radius,tr:settings.radius,bl:settings.radius,br:settings.radius}:{}),...(kind==="border"?{color:settings.border?"#a39c97":null}:{}),...(kind==="shadow"?{color:settings.shadow?"#000000":null,opacity:settings.shadow?6:0}:{}),...(kind==="background"?parseBackground(settings[key]):{})});
     liveEditors.push(PGEditors[kind](host,{value,...(kind==="background"?{palette:backgroundPalette(phase)}:{}),onChange(next){
       editorValues[key]=next;
       if(kind==="radius"){settings.radius=next.tl;settings.radiusCss=PGEditors.css.radius(next)}
@@ -87,7 +99,8 @@ function openProperty(kind,anchor,key="color"){
   if(kind==="color"){
     if(popup.matches(":popover-open"))popup.hidePopover();
     const current=parseBackground(settings[key]);
-    PGEditors.color(anchor,{...(anchor.closest(".tools")?{dx:0,dy:anchor.getBoundingClientRect().height+4}:{}),default:parseBackground(defaults[key]||settings[key]),title:key.includes("Bg")||key==="background"?"Фон":"Цвет",color:current.color,opacity:current.opacity,background:key.includes("Bg")||key==="background",palette:PGEditors.palettes.text,onApply(value,opacity){
+    const label=anchor.closest(".row")?.querySelector(":scope > span")?.textContent.trim();
+    PGEditors.color(anchor,{default:parseBackground(defaults[key]||settings[key]),title:label||(key.includes("Bg")||key==="background"?"Фон":"Цвет"),color:current.color,opacity:current.opacity,background:key.includes("Bg")||key==="background",palette:PGEditors.palettes.text,onApply(value,opacity){
       settings[key]=value?PGEditors.css.rgba(value,opacity):"transparent";
       delete editorValues[key];
       controls();paint();
@@ -104,10 +117,10 @@ function openProperty(kind,anchor,key="color"){
     const group=label=>'<div class="style-group"><span>'+label+'</span></div>';
     popup.innerHTML=close+group("Кнопка")+'<div class="style-options">'+styles.slice(0,2).join("")+'</div>'+group("Ссылка")+'<div class="style-options">'+styles.slice(2).join("")+'</div>';
   }else if(kind==="font"){
-    const item=(value,label,size)=>'<button class="font-style-item" data-choice="'+value+'" aria-label="'+label+'" aria-pressed="'+(settings.fontStyle===value)+'"><span class="font-style-toggle">'+img(settings.fontStyle===value?"font-style-selected":"font-style-empty")+'</span><span class="font-style-caption" style="font-size:'+size+'px">'+label+'</span><span class="style-option-arrow arrow-button arrow-button--size-m" aria-hidden="true"></span></button>';
-    popup.innerHTML=close+(toolbarFont?'<div class="font-menu-heading">ШРИФТ</div>':'')+'<div class="font-style-list">'+Object.keys(fontPresets).map(name=>item(name,name,fontMenuSizes[name])).join("")+item("custom","Свой стиль",14)+'</div>';
+    const item=(value,label,size)=>'<button class="ui-menu__item ui-menu__choice font-style-item" data-choice="'+value+'" aria-label="'+label+'" aria-pressed="'+(settings.fontStyle===value)+'"><span class="ui-menu__radio-marker" aria-hidden="true"></span><span class="ui-menu__choice-text font-style-caption" style="font-size:'+size+'px">'+label+'</span></button>';
+    popup.innerHTML=close+(toolbarFont?'<div class="font-menu-heading">ШРИФТ</div>':'')+'<div class="ui-menu__list font-style-list">'+Object.keys(fontPresets).map(name=>item(name,name,fontMenuSizes[name])).join("")+item("custom","Свой стиль",14)+'</div>';
   }else if(kind==="family"){
-    popup.innerHTML=close+fontFamilies.map(name=>choice(name,name,settings.font===name)).join("");
+    popup.innerHTML=close+'<div class="ui-menu__list font-family-list">'+fontFamilies.map(name=>'<button class="ui-menu__item ui-menu__choice" data-choice="'+name+'" aria-label="'+name+'" aria-pressed="'+(settings.font===name)+'"><span class="ui-menu__radio-marker" aria-hidden="true"></span><span class="ui-menu__choice-text">'+name+'</span></button>').join("")+'</div>';
     anchor.setAttribute("aria-expanded","true");
   }else{
     const tokens=["primary","secondary","label","label_contrast","link","danger","success","warning","info","unaccented","text","contrast","pale","brand"];
@@ -122,11 +135,10 @@ function openProperty(kind,anchor,key="color"){
 }
 popup.addEventListener("click",event=>{
   const button=event.target.closest("button");if(!button)return;
-  if(event.target.closest(".style-option-arrow")){popup.hidePopover();openToolbar("font-editor",toolbarAnchor||propertyAnchor);return}
   const value=button.dataset.choice,kind=popup.dataset.kind;popup.hidePopover();if(!value)return;
   if(kind==="style")setStyle(value);
   if(kind==="family")settings.font=value;
-  if(kind==="font"){if(value==="custom"){openToolbar("font-editor",toolbarAnchor||one('.tools [data-screen="font"]'));return}settings.fontStyle=value;[settings.fontSize,settings.bold]=fontPresets[value]}
+  if(kind==="font"){if(value==="custom"){openToolbar("font-editor",toolbarAnchor||one('.tools [data-screen="font"]'));return}settings.fontStyle=value;settings.fontSize=fontPresets[value]}
   if(kind==="color")settings[popup.dataset.key]="var("+value+")";
   controls();paint();
 });
@@ -149,12 +161,12 @@ function renderControls(panel,screen){
     content=card(row("Формат",sw("format",{short:"Сокращённый",full:"Полный"})))+
       card(row("Стиль",go(styleNames[settings.style],"style","pill")+go("›","appearance","arrow"))+row("Цвет",color("color","Цвет текста"))+
       row("Шрифт",go(settings.fontStyle,"font","link"))+row("Размер",stepper()+go("›","size","arrow")))+
-      card(row("Открывать",sw("mode",{menu:"Меню",panel:"Панель"}))+check("multi","Разрешить выбор нескольких языков")+check("only","Показывать только доступные языки"));
+      card(row("Открывать",sw("mode",{menu:"Меню",panel:"Панель"}))+check("multi","Разрешить выбор нескольких языков"));
   } else if(screen==="style"){
     content=card(row("Форма",sw("style",styleNames,"choices"))+go("Оформление →","appearance","link"));
   } else if(screen==="size"){
     content=card('<div data-editor="size"></div>')+
-      card("<strong>Отступы</strong>"+row("Внешние",number("mx","Внешний по горизонтали",0,48)+number("my","Внешний по вертикали",0,48))+row("Внутренние",number("px","Внутренний по горизонтали",0,64)+number("py","Внутренний по вертикали",0,48)));
+      card("<strong>Отступы</strong>"+pgRow("Внешние","margin")+pgRow("Внутренние","padding"));
   } else if(screen==="appearance"||screen==="color"){
     const bgKey={rest:"background",hover:"hoverBg",press:"pressBg"}[phase], inkKey={rest:"color",hover:"hoverColor",press:"pressColor"}[phase];
     content='<div class="tabs tabs--style-unaccented tabs--no-border" role="tablist" aria-label="Состояние элемента">'+Object.entries({rest:"В покое",hover:"При наведении",press:"При нажатии"}).map(([key,label])=>'<button class="tabs__item" role="tab" aria-selected="'+(phase===key)+'" data-action="phase:'+key+'"><span class="tabs__caption">'+label+'</span></button>').join("")+'</div>'+
@@ -191,6 +203,8 @@ function paint(){
   Object.entries(props).forEach(([key,value])=>prop(key,value));
   const dimension=settings.heightSize?PGEditors.css.size(settings.heightSize):null;
   all(".trigger").forEach(button=>{
+    button.style.padding=settings.paddingCss||"";
+    button.style.margin=settings.marginCss||"";
     button.style.height=dimension?dimension.height:"";
     button.style.minHeight=dimension?.minHeight?Math.max(24,settings.heightSize.minH)+"px":"";
     button.style.maxHeight=dimension?.maxHeight||"";
@@ -288,7 +302,7 @@ panel.addEventListener("input",event=>{
   if(field.closest(".token-picker"))field.closest(".token-picker").style.setProperty("--sample",settings[key]);
   if(key==="background"&&settings.style==="ghost")settings.style="filled";
   if(key==="height")settings.auto=false;
-  if(key==="fontStyle"){const [size,bold]=fontPresets[field.value];settings.fontSize=size;settings.bold=bold;controls()}
+  if(key==="fontStyle"){settings.fontSize=fontPresets[field.value];controls()}
   if(key==="multi"&&!settings.multi)selected=selected.slice(0,1);
   syncOtherPanel(panel);
   paint();

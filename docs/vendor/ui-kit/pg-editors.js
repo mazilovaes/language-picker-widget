@@ -73,7 +73,7 @@
   }
   const shadowText = function (s) { return s.color.toUpperCase() + ', ' + +(s.opacity / 100).toFixed(2); };
   function halfSwatch(color, opacity, cls) {
-    return '<span class="pge__half ' + (cls || '') + '" style="--pge-color: ' + color + '; --pge-tint: ' + rgba(color, Math.max(opacity, 14)) + '"></span>';
+    return '<span class="pge__half ' + (cls || '') + '" style="--pge-color: ' + color + '; --pge-tint: ' + rgba(color, opacity) + '"></span>';
   }
   // Подложка бабла тени (PropertyGrid 23716:135002): радиальный градиент цвета тени, непрозрачность 0.15
   function bubbleBg(color) {
@@ -128,7 +128,7 @@
       if (!name) return;
       field.value = (toInt(field.value) || 0) + (e.key === 'ArrowUp' ? 1 : -1);
       field.dispatchEvent(new Event('change', { bubbles: true }));
-      const next = el.querySelector('input[' + attribute + '="' + name + '"]');
+      const next = el.querySelector('input[' + attribute + '="' + name + '"]' + (field.hasAttribute('data-channel') ? '[data-channel="' + field.dataset.channel + '"]' : ''));
       if (next) next.focus({ preventScroll: true });
     });
     pops.push(pop);
@@ -152,7 +152,13 @@
   function onDocClick(e) {
     while (pops.length) {
       const top = pops[pops.length - 1];
-      if (top.el.contains(e.target) || isAnchor(top, e.target)) return;
+      if (top.el.contains(e.target)) return;
+      if (isAnchor(top, e.target)) {
+        closeTop('outside');
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
       closeTop('outside');
     }
   }
@@ -189,15 +195,105 @@
   }
 
   // ---------- Окно цвета ----------
+  function colorChannels(hex, format) {
+    const n = parseInt((hex || '#000000').slice(1), 16);
+    const rgb = [n >> 16, (n >> 8) & 255, n & 255];
+    if (format === 'RGB') return rgb;
+    const [r, g, b] = rgb.map(v => v / 255);
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
+    let h = 0;
+    if (d) h = max === r ? ((g - b) / d + (g < b ? 6 : 0)) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [Math.round(h * 60) % 360, Math.round((d ? d / (1 - Math.abs(2 * l - 1)) : 0) * 100), Math.round(l * 100)];
+  }
+  function channelsHex(values, format) {
+    let rgb = values;
+    if (format === 'HSL') {
+      const [h, s, l] = [values[0] / 60, values[1] / 100, values[2] / 100];
+      const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(h % 2 - 1)), m = l - c / 2;
+      rgb = (h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x]).map(v => Math.round((v + m) * 255));
+    }
+    return '#' + rgb.map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+  }
+  function colorHSV(hex) {
+    const n = parseInt((hex || '#ff0000').slice(1), 16);
+    const rgb = [n >> 16, (n >> 8) & 255, n & 255].map(v => v / 255);
+    const max = Math.max(...rgb), min = Math.min(...rgb);
+    return { h: colorChannels(hex || '#ff0000', 'HSL')[0], s: max ? (max - min) / max * 100 : 0, v: max * 100 };
+  }
+  function hsvHex(hsv) {
+    const v = hsv.v / 100, l = v * (1 - hsv.s / 200);
+    return channelsHex([hsv.h % 360, l === 0 || l === 1 ? 0 : (v - l) / Math.min(l, 1 - l) * 100, l * 100], 'HSL');
+  }
+  const RECENT_COLORS_KEY = 'language-picker.recent-colors';
+  let recentColors = [];
+  try {
+    const stored = JSON.parse(localStorage.getItem(RECENT_COLORS_KEY) || '[]');
+    if (Array.isArray(stored)) recentColors = stored.filter(v => v && normHex(v.color) && Number.isFinite(v.opacity) && v.opacity >= 0 && v.opacity <= 100).slice(0, 10);
+  } catch (_) {}
+  function rememberColor(color, opacity) {
+    if (!color) return;
+    color = color.toLowerCase();
+    recentColors = [{ color, opacity }, ...recentColors.filter(v => v.color.toLowerCase() !== color || v.opacity !== opacity)].slice(0, 10);
+    try { localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify(recentColors)); } catch (_) {}
+  }
+  function recentColorsView() {
+    if (!recentColors.length) return '';
+    return '<div class="pge-recent"><div class="pge-recent__title">Ранее использовались</div><div class="pge-palette">' + recentColors.map(v => {
+      const label = v.color.toUpperCase() + ', ' + v.opacity + '%';
+      return '<button type="button" class="pge-palette__item' + (v.opacity < 100 ? ' pge-recent__half' : '') + '" style="--pge-color:' + rgba(v.color, v.opacity) + '" data-color="' + v.color + '" data-opacity="' + v.opacity + '" aria-label="' + label + '" title="' + label + '">' + (v.opacity < 100 ? halfSwatch(v.color, v.opacity) : '') + '</button>';
+    }).join('') + '</div></div>';
+  }
   // cfg: { anchor, layer, title, color, opacity, palette, default: {color, opacity}, background, owner, key, dx, dy, onApply(color, opacity) }
-  // color: null — «нет цвета». Палитра меняет черновик; ✓ применяет, ✕, Esc и клик мимо отменяют.
+  // color: null — «нет цвета». Клик по цвету или ✓ применяют и закрывают окно.
   function colorPicker(anchor, cfg) {
     const draft = { color: cfg.color == null ? null : cfg.color, opacity: cfg.opacity == null ? 100 : cfg.opacity };
     const def = cfg.default || { color: draft.color, opacity: draft.opacity };
     const palette = cfg.palette || PALETTES.text;
     const isBg = !!cfg.background;
-    let pop;
-    function apply() { closePop(pop); if (cfg.onApply) cfg.onApply(draft.color, draft.color ? draft.opacity : 0); }
+    let pop, format = 'HEX', custom = false, hsv = colorHSV(draft.color), svPointer = null;
+    function customView() {
+      const hue = channelsHex([hsv.h % 360, 100, 50], 'HSL');
+      return '<div class="pge-picker__cloud pge-custom"><div class="pge-custom__head"><button type="button" class="pge-custom__back" data-pop="swatches" aria-label="Назад к цветам"><img src="assets/color-picker-back.svg" alt=""></button><strong>Другой цвет</strong></div>' +
+        '<div class="pge-custom__controls" style="--custom-hue:' + hue + ';--custom-color:' + (draft.color || hue) + '">' +
+        '<div class="pge-custom__sv" data-sv tabindex="0" role="slider" aria-label="Насыщенность и яркость" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(hsv.s) + '" aria-valuetext="Насыщенность ' + Math.round(hsv.s) + '%, яркость ' + Math.round(hsv.v) + '%"><span class="pge-custom__marker" style="left:' + hsv.s + '%;top:' + (100 - hsv.v) + '%"></span></div>' +
+        '<input type="range" class="pge-custom__hue" data-pop="custom-hue" min="0" max="360" value="' + hsv.h + '" step="1" aria-label="Цветовой тон">' +
+        '<input type="range" class="pge-custom__opacity" data-pop="custom-opacity" min="0" max="100" value="' + draft.opacity + '" step="1" aria-label="Прозрачность палитры"></div>' + recentColorsView() + '</div>';
+    }
+    function syncCustom(updateFields) {
+      if (!custom) return;
+      const control = pop.el.querySelector('.pge-custom__controls');
+      control.style.setProperty('--custom-hue', channelsHex([hsv.h % 360, 100, 50], 'HSL'));
+      control.style.setProperty('--custom-color', draft.color || 'transparent');
+      const plane = control.querySelector('[data-sv]'), marker = plane.firstElementChild;
+      marker.style.left = hsv.s + '%'; marker.style.top = (100 - hsv.v) + '%';
+      plane.setAttribute('aria-valuenow', Math.round(hsv.s));
+      plane.setAttribute('aria-valuetext', 'Насыщенность ' + Math.round(hsv.s) + '%, яркость ' + Math.round(hsv.v) + '%');
+      control.querySelector('[data-pop="custom-hue"]').value = hsv.h;
+      control.querySelector('[data-pop="custom-opacity"]').value = draft.opacity;
+      if (updateFields) {
+        const hex = pop.el.querySelector('[data-pop="hex"]');
+        if (hex) hex.value = draft.color.toUpperCase();
+        const channels = colorChannels(draft.color, format);
+        pop.el.querySelectorAll('[data-channel]').forEach((input, i) => input.value = channels[i]);
+        pop.el.querySelector('[data-pop="alpha"]').value = draft.opacity;
+        pop.el.querySelector('.pge-picker__current').style.setProperty('--pge-current', rgba(draft.color, draft.opacity));
+        pop.el.querySelector('.pge-picker__current').classList.remove('is-none');
+        pop.el.querySelector('.pge-picker__code').classList.remove('is-none');
+        pop.el.querySelector('[data-pop="reset"]').disabled = draft.color === def.color && draft.opacity === def.opacity;
+      }
+    }
+    function fields() {
+      if (format === 'HEX') return '<label class="input input__field pge-ufield pge-ufield--hex"><input class="input__control" data-pop="hex" value="' + (draft.color ? draft.color.toUpperCase() : '') + '" placeholder=" " maxlength="7" spellcheck="false" aria-label="Код цвета"><span class="pge-ufield__ph" aria-hidden="true">#<span>FFFFFF</span></span></label>';
+      const values = colorChannels(draft.color, format), labels = format === 'RGB' ? ['R', 'G', 'B'] : ['H', 'S', 'L'];
+      return values.map((value, i) => '<label class="input input__field pge-ufield pge-ufield--channel"><input class="input__control" data-pop="channel" data-channel="' + i + '" value="' + value + '" inputmode="numeric" maxlength="3" aria-label="' + labels[i] + '" min="0" max="' + (format === 'RGB' ? 255 : i === 0 ? 359 : 100) + '">' + (format === 'HSL' && i > 0 ? '<span>%</span>' : '') + '</label>').join('');
+    }
+    function readChannel(e) {
+      if (e.target.dataset.pop !== 'channel') return;
+      const inputs = [...pop.el.querySelectorAll('[data-channel]')];
+      if (inputs.some(input => input.value.trim() === '' || !Number.isFinite(Number(input.value)))) return;
+      draft.color = channelsHex(inputs.map(input => clamp(Number(input.value), 0, Number(input.max))), format);
+    }
+    function apply() { rememberColor(draft.color, draft.color ? draft.opacity : 0); closePop(pop); if (cfg.onApply) cfg.onApply(draft.color, draft.color ? draft.opacity : 0); }
     function render(el) {
       const on = !!draft.color;
       const atDefault = draft.color === def.color && (!draft.color || draft.opacity === def.opacity);
@@ -212,12 +308,11 @@
         '<button type="button" class="close-button close-button--link-button close-button--offset" data-pop="cancel" aria-label="Закрыть"></button></header>' +
         '<div class="pge-picker__body"><div class="pge-picker__cloud pge-picker__code' + (on ? '' : ' is-none') + '">' +
         '<span class="pge-picker__current' + (on ? '' : ' is-none') + '"' + (on ? ' style="--pge-current: ' + current + '"' : '') + '></span>' +
-        '<span class="pge-picker__fields"><span class="pge-ufield pge-ufield--format">HEX' + ico(G.format, true) + '</span>' +
-        '<span class="pge-picker__alpha"><label class="input input__field pge-ufield pge-ufield--hex"><input class="input__control" data-pop="hex" value="' + (on ? draft.color.toUpperCase() : '') + '" placeholder=" " maxlength="7" spellcheck="false" aria-label="Код цвета">' +
-        '<span class="pge-ufield__ph" aria-hidden="true">#<span>FFFFFF</span></span></label>' +
+        '<span class="pge-picker__fields"><span class="combobox combobox--size-m pge-color-format"><button type="button" class="combobox__field" data-pop="format" aria-haspopup="menu" aria-expanded="false" aria-label="Формат цвета"><span class="combobox__value">' + format + '</span></button></span>' +
+        '<span class="pge-picker__alpha">' + fields() +
         '<label class="input input__field pge-ufield pge-ufield--alpha"><input class="input__control pge-picker__alpha-in" data-pop="alpha" value="' + (on ? draft.opacity : 0) + '" inputmode="numeric" maxlength="3" aria-label="Непрозрачность, %"></label>' +
         '<span class="pge-picker__pct">%</span></span></span></div>' +
-        '<div class="pge-picker__cloud pge-picker__cloud--colors"><div class="pge-palette">' +
+        (custom ? customView() : '<div class="pge-picker__cloud pge-picker__cloud--colors"><div class="pge-palette">' +
         palette.map(function (entry) {
           const c = entry && typeof entry === 'object' ? entry.color : entry;
           const opacity = entry && typeof entry === 'object' ? entry.opacity : 100;
@@ -226,28 +321,93 @@
             : '<button type="button" class="pge-palette__item is-none" data-color="" aria-label="Нет цвета">' + SVG.none + '</button>';
         }).join('') + '</div>' +
         '<div class="pge-picker__links"><div><button type="button" class="btn btn--link btn--style-secondary btn--size-m" data-pop="native"><span class="btn__caption">Другой цвет</span></button>' +
-        '</div></div></div></div></div>';
+        '</div></div></div>') + '</div></div>';
     }
     pop = openPop({
-      layer: cfg.layer || document.body, anchor: anchor, dx: cfg.dx == null ? -16 : cfg.dx, dy: cfg.dy == null ? -68 : cfg.dy,
+      layer: cfg.layer || document.body, anchor: anchor, dx: cfg.dx == null ? 0 : cfg.dx, dy: cfg.dy == null ? 0 : cfg.dy,
       cls: 'pge-pop--color', label: cfg.title || 'Цвет', owner: cfg.owner, key: cfg.key, render: render,
       click: function (e) {
         const sw = e.target.closest('[data-color]');
-        if (sw) { draft.color = sw.dataset.color || null; draft.opacity = draft.color ? Number(sw.dataset.opacity || 100) : 0; render(pop.el); return; }
+        if (sw) { draft.color = sw.dataset.color || null; draft.opacity = draft.color ? Number(sw.dataset.opacity || 100) : 0; apply(); return; }
         const act = e.target.closest('[data-pop]');
         if (!act) return;
         const k = act.dataset.pop;
+        if (k === 'format') {
+          if (toggleOf(pop.el, 'format')) return;
+          act.setAttribute('aria-expanded', 'true');
+          act.closest('.combobox').classList.add('is-open');
+          const collapse = () => { act.setAttribute('aria-expanded', 'false'); act.closest('.combobox').classList.remove('is-open'); };
+          const menu = openPop({
+            layer: cfg.layer || document.body, anchor: act, dx: -16, dy: 24, cls: 'pge-pop--format', role: 'menu', label: 'Формат цвета', owner: pop.el, key: 'format',
+            onOutside: collapse, onCancel: collapse,
+            render(el) { el.innerHTML = '<div class="ui-menu__list">' + ['HEX', 'RGB', 'HSL'].map(value => '<button type="button" class="ui-menu__item ui-menu__choice" role="menuitemradio" aria-checked="' + (format === value) + '" data-format="' + value + '"><span class="ui-menu__radio-marker" aria-hidden="true"></span><span class="ui-menu__choice-text">' + value + '</span></button>').join('') + '</div>'; },
+            click(event) { const choice = event.target.closest('[data-format]'); if (!choice) return; format = choice.dataset.format; closePop(menu); render(pop.el); pop.el.querySelector('[data-pop="format"]').focus({ preventScroll: true }); }
+          });
+          menu.el.addEventListener('keydown', event => {
+            const items = [...menu.el.querySelectorAll('[data-format]')];
+            if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+            event.preventDefault();
+            const i = items.indexOf(document.activeElement);
+            items[(i + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus({ preventScroll: true });
+          });
+        }
         if (k === 'apply') apply();
         if (k === 'cancel') closePop(pop);
-        if (k === 'reset') { draft.color = def.color; draft.opacity = def.opacity; render(pop.el); }
-        if (k === 'native') pickNative(draft.color, function (v) { draft.color = v; if (!draft.opacity) draft.opacity = 100; render(pop.el); });
+        if (k === 'reset') { draft.color = def.color; draft.opacity = def.opacity; hsv = colorHSV(draft.color); render(pop.el); }
+        if (k === 'native') { custom = true; hsv = colorHSV(draft.color); render(pop.el); }
+        if (k === 'swatches') { custom = false; render(pop.el); }
+      },
+      input: function (e) {
+        const k = e.target.dataset.pop;
+        if (k === 'custom-hue' || k === 'custom-opacity') {
+          if (k === 'custom-hue') hsv.h = Number(e.target.value);
+          else draft.opacity = Number(e.target.value);
+          draft.color = hsvHex(hsv); syncCustom(true); return;
+        }
+        readChannel(e);
+        if (k === 'hex') { const v = normHex(e.target.value); if (v) draft.color = v; }
+        if (k === 'alpha') { const n = toInt(e.target.value); if (n !== null && draft.color) draft.opacity = clamp(n, 0, 100); }
+        if (k !== 'hex' && k !== 'alpha' && k !== 'channel') return;
+        const sample = pop.el.querySelector('.pge-picker__current');
+        sample.style.setProperty('--pge-current', draft.color ? rgba(draft.color, draft.opacity) : 'transparent');
+        sample.classList.toggle('is-none', !draft.color);
+        pop.el.querySelector('.pge-picker__code').classList.toggle('is-none', !draft.color);
+        const reset = pop.el.querySelector('[data-pop="reset"]');
+        reset.disabled = draft.color === def.color && (!draft.color || draft.opacity === def.opacity);
+        reset.classList.toggle('is-idle', reset.disabled);
+        if (custom) { hsv = colorHSV(draft.color); syncCustom(false); }
       },
       change: function (e) {
         const k = e.target.dataset.pop;
+        if (k === 'custom-hue' || k === 'custom-opacity') return;
+        readChannel(e);
         if (k === 'hex') { const v = normHex(e.target.value); if (v) { draft.color = v; if (!draft.opacity) draft.opacity = 100; } }
         if (k === 'alpha') { const n = toInt(e.target.value); if (n !== null && draft.color) draft.opacity = clamp(n, 0, 100); }
-        render(pop.el);
+        hsv = colorHSV(draft.color); render(pop.el);
       }
+    });
+    function pickSV(event, plane) {
+      const rect = plane.getBoundingClientRect();
+      hsv.s = clamp((event.clientX - rect.left) / rect.width * 100, 0, 100);
+      hsv.v = clamp(100 - (event.clientY - rect.top) / rect.height * 100, 0, 100);
+      draft.color = hsvHex(hsv); syncCustom(true);
+    }
+    pop.el.addEventListener('pointerdown', event => {
+      const plane = event.target.closest('[data-sv]');
+      if (!plane || event.button !== 0) return;
+      event.preventDefault(); plane.focus({ preventScroll: true });
+      svPointer = event.pointerId; plane.setPointerCapture(event.pointerId); pickSV(event, plane);
+    });
+    pop.el.addEventListener('pointermove', event => {
+      if (event.pointerId === svPointer) pickSV(event, pop.el.querySelector('[data-sv]'));
+    });
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) pop.el.addEventListener(type, () => { svPointer = null; });
+    pop.el.addEventListener('keydown', event => {
+      if (!event.target.matches('[data-sv]') || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      event.preventDefault();
+      hsv.s = clamp(hsv.s + (event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0), 0, 100);
+      hsv.v = clamp(hsv.v + (event.key === 'ArrowUp' ? 1 : event.key === 'ArrowDown' ? -1 : 0), 0, 100);
+      draft.color = hsvHex(hsv); syncCustom(true);
     });
     return { close: function () { closePop(pop); } };
   }
@@ -408,13 +568,17 @@
       limits: [0, options.max == null ? 20 : options.max],
       render: function (v, ed) {
         const label = ed.options.label || 'Границы';
+        if (!v.color) return swatch(null, 100, label);
         return swatch(v.color, v.opacity, label) +
           '<button type="button" class="pge__line-btn" data-do="line" aria-haspopup="menu" aria-label="Тип линии"><span class="pge__line' + (v.style === 'dashed' ? ' pge__line--dashed' : '') + '"></span></button>' +
-          '<span class="pge__group">' + (v.split ? sideBox(v, 'Граница') : numField('all', v.top, 'Толщина границы', '', true)) + clearBtn(ed, label) + '</span>' +
+          '<span class="pge__group">' + (v.split ? sideBox(v, 'Граница') : numField('all', v.top, 'Толщина границы', '', true)) + '<button type="button" class="close-button close-button--link-button" data-do="remove-border" aria-label="Границы: убрать"></button></span>' +
           '<span class="pge__end">' + switchBtn(v.split, G.sides, label + ' по сторонам') + '</span>';
       },
       commit: function (v, f, n) { setSides(v, SIDES, f, n); },
       actions: {
+        'remove-border': function (btn, ed) {
+          ed.update(function (m) { Object.assign(m, clone(DEFAULTS.border), { color: null }); });
+        },
         color: function (btn, ed) {
           if (toggleOf(host, 'color')) return;
           const v = ed.value();
@@ -422,7 +586,7 @@
             layer: ed.layer, owner: host, key: 'color', title: ed.options.label || 'Границы',
             color: v.color, opacity: v.opacity, palette: ed.options.palette || PALETTES.border,
             default: { color: ed.start.color, opacity: ed.start.opacity },
-            onApply: function (c, o) { ed.update(function (m) { m.color = c; m.opacity = o; }); }
+            onApply: function (c, o) { ed.update(function (m) { if (!c) Object.assign(m, clone(DEFAULTS.border), { color: null }); else { m.color = c; m.opacity = o; } }); }
           });
         },
         line: function (btn, ed) {
@@ -451,14 +615,23 @@
     options = options || {};
     return makeEditor('background', host, options, {
       limits: [0, 0],
-      render: function (v, ed) { return swatch(v.color, v.opacity, ed.options.label || 'Фон', true) + clearBtn(ed, ed.options.label || 'Фон'); },
+      render: function (v, ed) {
+        const label = ed.options.label || 'Фон';
+        const sample = v.color
+          ? '<button type="button" class="pge__bubble" style="' + bubbleBg(v.color) + '" data-do="color" aria-label="' + esc(label) + ': изменить цвет">' + halfSwatch(v.color, v.opacity) + (v.opacity < 100 ? shadowText(v) : v.color.toUpperCase()) + '</button>'
+          : swatch(v.color, v.opacity, label, true);
+        return sample + (v.color ? '<button type="button" class="close-button close-button--link-button pge__remove" data-do="remove-background" aria-label="Фон: убрать"></button>' : '');
+      },
       commit: function () {},
       actions: {
+        'remove-background': function (btn, ed) {
+          ed.update(function (m) { Object.assign(m, clone(DEFAULTS.background), { color: null, opacity: 0 }); });
+        },
         color: function (btn, ed) {
           if (toggleOf(host, 'color')) return;
           const v = ed.value();
           colorPicker(btn, {
-            layer: ed.layer, owner: host, key: 'color', title: ed.options.label || 'Фон', background: true, dx: -19,
+            layer: ed.layer, owner: host, key: 'color', title: ed.options.label || 'Фон', background: true,
             color: v.color, opacity: v.opacity, palette: ed.options.palette || PALETTES.background,
             default: ed.options.default || { color: ed.start.color, opacity: ed.start.opacity },
             onApply: function (c, o) { ed.update(function (m) { m.color = c; m.opacity = o; }); }
@@ -478,7 +651,7 @@
 
     function openPalette(btn, ed, before, at) {
       const pop = openPop({
-        layer: ed.layer, anchor: btn, dx: -16, dy: -68, at: at, cls: 'pge-pop--color', label: 'Тень', owner: host, key: 'palette',
+        layer: ed.layer, anchor: btn, dx: 0, dy: 0, at: at, cls: 'pge-pop--color', label: 'Тень', owner: host, key: 'palette',
         render: paint,
         onCancel: function () { revert(ed, before); },
         click: function (e) {
@@ -533,25 +706,32 @@
       }
     }
 
-    function openWindow(ed, before, at) {
+    function openWindow(ed, before, at, anchor) {
+      const source = ed;
+      const initial = Object.assign({}, DEFAULTS.shadow, { opacity: 14 });
+      const draft = clone(ed.value().color ? ed.value() : initial);
+      ed = Object.assign({}, ed, {
+        value: function () { return draft; },
+        update: function (fn) { fn(draft); source.update(function (m) { Object.assign(m, draft); }); }
+      });
       const pop = openPop({
-        layer: ed.layer, at: at, cls: 'pge-pop--shadow', label: 'Тень', owner: host, key: 'palette',
+        layer: ed.layer, at: at, anchor: anchor, dx: -16, dy: 28, cls: 'pge-pop--shadow', label: 'Тень', owner: host, key: 'palette',
         render: paint,
         onCancel: function () { revert(ed, before); },
         click: function (e) {
           const act = e.target.closest('[data-pop]');
           if (!act) return;
           const k = act.dataset.pop;
-          if (k === 'apply') closePop(pop);
+          if (k === 'apply') { ed.update(function () {}); closePop(pop); }
           if (k === 'cancel') closeTop('cancel');
-          if (k === 'reset') { ed.update(function (m) { Object.assign(m, def(ed)); }); paint(pop.el); }
+          if (k === 'reset') { if (act.disabled) return; ed.update(function (m) { Object.assign(m, initial); }); paint(pop.el); }
           if (k === 'color') {
             if (toggleOf(pop.el, 'color')) return;
             const s = ed.value();
             colorPicker(act, {
               layer: ed.layer, owner: pop.el, key: 'color', title: 'Цвет', color: s.color, opacity: s.opacity, palette: PALETTES.shadow,
-              default: { color: def(ed).color, opacity: def(ed).opacity },
-              onApply: function (c, o) { if (!c) return; ed.update(function (m) { m.color = c; m.opacity = o; }); paint(pop.el); }
+              default: { color: initial.color, opacity: initial.opacity },
+              onApply: function (c, o) { ed.update(function (m) { m.color = c; m.opacity = c ? o : 0; }); paint(pop.el); }
             });
           }
         },
@@ -571,6 +751,13 @@
           }
         }
       });
+      if (anchor) {
+        const from = (anchor.querySelector('.pge__half') || anchor).getBoundingClientRect();
+        const to = pop.el.querySelector('[data-pop="color"] .pge__half, [data-pop="color"].pge__swatch').getBoundingClientRect();
+        const origin = anchor.getBoundingClientRect();
+        const windowRect = pop.el.getBoundingClientRect();
+        place(ed.layer, anchor, from.left + (from.width - to.width) / 2 - origin.left - (to.left - windowRect.left), from.top + (from.height - to.height) / 2 - origin.top - (to.top - windowRect.top), pop.el);
+      }
       function sync(k) {
         const s = ed.value();
         const r = SHADOW_RANGES[k];
@@ -578,17 +765,17 @@
         range.value = s[k];
         range.style.setProperty('--p', ((s[k] - r[0]) / (r[1] - r[0])) * 100 + '%');
         pop.el.querySelector('[data-field="' + k + '"]').value = s[k];
-        pop.el.querySelector('[data-pop="reset"]').classList.toggle('is-idle', sameShadow(s, def(ed)));
+        pop.el.querySelector('[data-pop="reset"]').disabled = sameShadow(s, initial);
       }
       function paint(el) {
         const s = ed.value();
         el.innerHTML = '<div class="pge-shadow"><header class="pge-shadow__head"><span class="pge-shadow__title">Тень</span><span class="pge-shadow__cmds">' +
-          '<button type="button" class="pge-shadow__cmd' + (sameShadow(s, def(ed)) ? ' is-idle' : '') + '" data-pop="reset" aria-label="Сбросить тень">' + ico(G.reset) + '</button>' +
+          '<button type="button" class="pge-shadow__cmd btn btn--link btn--style-secondary btn--icon btn--size-l" data-pop="reset" aria-label="Сбросить тень"' + (sameShadow(s, initial) ? ' disabled' : '') + '>' + ico(G.reset) + '</button>' +
           '<button type="button" class="pge__apply" data-pop="apply" aria-label="Применить">' + ico(G.check, true) + '</button>' +
           '<button type="button" class="close-button close-button--link-button" data-pop="cancel" aria-label="Закрыть"></button></span></header>' +
           '<div class="pge-shadow__body"><div class="pge-shadow__cloud">' +
-          '<div class="pge-shadow__row"><span class="pge-label">Цвет</span><button type="button" class="pge__bubble" style="' + bubbleBg(s.color) + '" data-pop="color" aria-label="Цвет тени">' +
-          halfSwatch(s.color, s.opacity) + shadowText(s) + '</button></div>' +
+          '<div class="pge-shadow__row"><span class="pge-label">Цвет</span>' + (s.color ? '<button type="button" class="pge__bubble" style="' + bubbleBg(s.color) + '" data-pop="color" aria-label="Цвет тени">' +
+          halfSwatch(s.color, s.opacity) + shadowText(s) + '</button>' : '<button type="button" class="pge__swatch is-none" data-pop="color" aria-label="Цвет тени"></button>') + '</div>' +
           SHADOW_ROWS.map(function (row) {
             const k = row[0];
             const r = SHADOW_RANGES[k];
@@ -602,14 +789,18 @@
     api = makeEditor('shadow', host, options, {
       limits: [0, 0],
       render: function (v, ed) {
+        if (!v.color) return '<button type="button" class="pge__swatch is-none" data-do="palette" aria-label="Тень: выбрать"></button>';
         return '<button type="button" class="pge__bubble" style="' + bubbleBg(v.color) + '" data-do="palette" aria-label="Тень: выбрать">' + halfSwatch(v.color, v.opacity) + shadowText(v) + '</button>' +
-          clearBtn(ed, ed.options.label || 'Тень');
+          '<button type="button" class="close-button close-button--link-button pge__remove" data-do="remove-shadow" aria-label="Тень: убрать"></button>';
       },
       commit: function () {},
       actions: {
+        'remove-shadow': function (btn, ed) {
+          ed.update(function (m) { Object.assign(m, clone(DEFAULTS.shadow), { color: null, opacity: 0 }); });
+        },
         palette: function (btn, ed) {
           if (toggleOf(host, 'palette')) return;
-          openPalette(btn, ed, clone(ed.value()));
+          openWindow(ed, clone(ed.value()), null, btn);
         }
       }
     });
@@ -642,8 +833,16 @@
       // только своя ось: у ширины — Min/Max ширину, у высоты — Min/Max высоту
       const free = EDGES.filter(function (e) { return e[0].slice(-1) === axis.toUpperCase() && v[e[0]] == null; });
       const pop = openPop({
-        layer: ed.layer, anchor: btn, dx: -30, dy: -16, cls: 'pge-pop--menu', role: 'menu', label: 'Величина', owner: host, key: 'unit-' + axis,
+        layer: ed.layer, anchor: btn, dx: -30, dy: -16, cls: 'pge-pop--menu' + (axis === 'h' ? ' pge-height-menu' : ''), role: 'menu', label: 'Величина', owner: host, key: 'unit-' + axis,
         render: function (el) {
+          if (axis === 'h') {
+            el.innerHTML = '<div class="ui-menu__list">' + ['px', 'auto'].map(function (m) {
+              return '<button type="button" class="ui-menu__item ui-menu__choice" role="menuitemradio" aria-checked="' + (cur === m) + '" data-mode="' + m + '"><span class="ui-menu__radio-marker" aria-hidden="true"></span><span class="ui-menu__choice-text">' + SIZE_MODES[m] + '</span></button>';
+            }).join('') + (free.length ? '<div class="pge-menu__group">Добавить</div>' + free.map(function (e) {
+              return '<button type="button" class="ui-menu__item ui-menu__choice" data-edge="' + e[0] + '"><span class="ui-menu__radio-marker" aria-hidden="true"></span><span class="ui-menu__choice-text">' + e[2] + '</span></button>';
+            }).join('') : '') + '</div>' + MENU_CLOSE;
+            return;
+          }
           el.innerHTML = Object.keys(SIZE_MODES).map(function (m) {
             return '<button type="button" class="pge-menu__item" role="menuitemradio" aria-checked="' + (cur === m) + '" data-mode="' + m + '">' + bullet(cur === m) + SIZE_MODES[m] + '</button>';
           }).join('') +
@@ -690,7 +889,7 @@
           const ph = fixed ? null : actual(ed, k); // в «по контенту» и «заполнить» — серая подсказка с фактическим размером
           return '<span class="pge-label">' + label + '</span><label class="pge__dim">' +
             '<input class="input__control" data-f="' + k + '" value="' + val + '" placeholder="' + (ph === null ? '' : ph) + '" inputmode="numeric" maxlength="4" aria-label="' + label + '">' +
-            '<button type="button" class="pge__unit btn btn--link btn--style-link btn--size-m" data-do="unit-' + k + '" aria-haspopup="menu"><span class="btn__caption">' + SIZE_UNITS[a.mode] + '</span></button></label>';
+            '<button type="button" class="pge__unit btn btn--link btn--style-label btn--size-m" data-do="unit-' + k + '" aria-haspopup="menu"><span class="btn__caption">' + SIZE_UNITS[a.mode] + '</span></button></label>';
         }
         const edges = EDGES.filter(function (e) { return v[e[0]] != null; }).map(function (e) {
           return '<span class="pge-label">' + e[1] + '</span><span class="pge__edge"><label class="pge__dim">' +
